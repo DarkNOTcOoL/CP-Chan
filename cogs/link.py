@@ -1,5 +1,5 @@
 """
-cogs/link.py — /link <cf_handle> slash command.
+cogs/link.py — /link <cf_handle> and /unlink slash commands.
 
 Flow
 ----
@@ -222,6 +222,72 @@ class LinkCog(commands.Cog):
 
         except Exception:
             log.exception("Backfill failed for %s", cf_handle)
+
+    # ------------------------------------------------------------------
+    # /unlink
+    # ------------------------------------------------------------------
+
+    @app_commands.command(
+        name="unlink",
+        description="Unlink your Discord account from your Codeforces handle.",
+    )
+    async def unlink(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
+
+        existing = await db.get_user_by_discord_id(str(interaction.user.id))
+        if existing is None:
+            await interaction.followup.send(
+                embed=_err(
+                    "Not Linked",
+                    "You don't have a linked Codeforces account.\n"
+                    "Use `/link <cf_handle>` to register.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        cf_handle = existing["cf_handle"]
+
+        # ── Remove Discord rank roles ──────────────────────────────────
+        from roles import ALL_TIER_NAMES  # noqa: PLC0415
+
+        for guild in self.bot.guilds:
+            member = guild.get_member(interaction.user.id)
+            if member is None:
+                try:
+                    member = await guild.fetch_member(interaction.user.id)
+                except discord.HTTPException:
+                    member = None
+            if member:
+                roles_to_remove = [r for r in member.roles if r.name in ALL_TIER_NAMES]
+                if roles_to_remove:
+                    try:
+                        await member.remove_roles(
+                            *roles_to_remove, reason="CF Bot: account unlinked"
+                        )
+                    except discord.HTTPException:
+                        pass
+
+        # ── Wipe from DB ───────────────────────────────────────────────
+        removed = await db.unlink_user(str(interaction.user.id))
+        if removed:
+            await interaction.followup.send(
+                embed=discord.Embed(
+                    title="✅ Account Unlinked",
+                    description=(
+                        f"Successfully unlinked from `{cf_handle}`.\n\n"
+                        "Your leaderboard score, solve history, and rank role have been removed.\n"
+                        "Use `/link <cf_handle>` to register again anytime."
+                    ),
+                    color=SUCCESS_COLOR,
+                ).set_footer(text="Codeforces • Keep Coding!"),
+                ephemeral=True,
+            )
+        else:
+            await interaction.followup.send(
+                embed=_err("Error", "Something went wrong while unlinking. Please try again."),
+                ephemeral=True,
+            )
 
 
 async def setup(bot: commands.Bot) -> None:

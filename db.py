@@ -232,6 +232,25 @@ async def link_user(discord_id: str, cf_handle: str) -> None:
         [discord_id, cf_handle, now],
     )
 
+
+async def unlink_user(discord_id: str) -> bool:
+    """
+    Remove a user and all their solved history from the DB.
+
+    Returns
+    -------
+    True  — user was found and deleted.
+    False — user was not linked (nothing to delete).
+    """
+    user = await _one("SELECT cf_handle FROM users WHERE discord_id = ?", [discord_id])
+    if user is None:
+        return False
+    cf_handle = user["cf_handle"]
+    # Delete solved history first (no FK constraint, but keeps DB clean)
+    await _exec("DELETE FROM solved_problems WHERE cf_handle = ?", [cf_handle])
+    await _exec("DELETE FROM users WHERE discord_id = ?", [discord_id])
+    return True
+
 # ---------------------------------------------------------------------------
 # Solved-problem helpers
 # ---------------------------------------------------------------------------
