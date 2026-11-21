@@ -229,19 +229,43 @@ class LinkCog(commands.Cog):
 
     @app_commands.command(
         name="unlink",
-        description="Unlink your Discord account from your Codeforces handle.",
+        description="Unlink your Discord account (or another member's account if you are an admin).",
     )
-    async def unlink(self, interaction: discord.Interaction) -> None:
+    @app_commands.describe(user="Member to unlink (leave empty to unlink yourself; admin only for others)")
+    async def unlink(
+        self,
+        interaction: discord.Interaction,
+        user: discord.Member | None = None,
+    ) -> None:
         await interaction.response.defer(ephemeral=True)
 
-        existing = await db.get_user_by_discord_id(str(interaction.user.id))
+        target = user or interaction.user
+        is_self = target.id == interaction.user.id
+
+        if not is_self:
+            # Check if caller is an administrator
+            is_admin = False
+            if isinstance(interaction.user, discord.Member):
+                is_admin = interaction.user.guild_permissions.administrator
+            if not is_admin:
+                await interaction.followup.send(
+                    embed=_err(
+                        "Permission Denied",
+                        "Only server administrators can unlink another member's account.",
+                    ),
+                    ephemeral=True,
+                )
+                return
+
+        existing = await db.get_user_by_discord_id(str(target.id))
         if existing is None:
+            msg = (
+                "You don't have a linked Codeforces account.\nUse `/link <cf_handle>` to register."
+                if is_self
+                else f"{target.mention} does not have a linked Codeforces account."
+            )
             await interaction.followup.send(
-                embed=_err(
-                    "Not Linked",
-                    "You don't have a linked Codeforces account.\n"
-                    "Use `/link <cf_handle>` to register.",
-                ),
+                embed=_err("Not Linked", msg),
                 ephemeral=True,
             )
             return
@@ -252,10 +276,10 @@ class LinkCog(commands.Cog):
         from roles import ALL_TIER_NAMES  # noqa: PLC0415
 
         for guild in self.bot.guilds:
-            member = guild.get_member(interaction.user.id)
+            member = guild.get_member(target.id)
             if member is None:
                 try:
-                    member = await guild.fetch_member(interaction.user.id)
+                    member = await guild.fetch_member(target.id)
                 except discord.HTTPException:
                     member = None
             if member:
@@ -263,22 +287,29 @@ class LinkCog(commands.Cog):
                 if roles_to_remove:
                     try:
                         await member.remove_roles(
-                            *roles_to_remove, reason="CF Bot: account unlinked"
+                            *roles_to_remove,
+                            reason=f"CF Bot: account unlinked by {interaction.user}",
                         )
                     except discord.HTTPException:
                         pass
 
         # ── Wipe from DB ───────────────────────────────────────────────
-        removed = await db.unlink_user(str(interaction.user.id))
+        removed = await db.unlink_user(str(target.id))
         if removed:
+            desc = (
+                f"Successfully unlinked from `{cf_handle}`.\n\n"
+                "Your leaderboard score, solve history, and rank role have been removed.\n"
+                "Use `/link <cf_handle>` to register again anytime."
+                if is_self
+                else (
+                    f"Successfully unlinked {target.mention} from `{cf_handle}`.\n\n"
+                    "Their leaderboard score, solve history, and rank roles have been removed."
+                )
+            )
             await interaction.followup.send(
                 embed=discord.Embed(
                     title="✅ Account Unlinked",
-                    description=(
-                        f"Successfully unlinked from `{cf_handle}`.\n\n"
-                        "Your leaderboard score, solve history, and rank role have been removed.\n"
-                        "Use `/link <cf_handle>` to register again anytime."
-                    ),
+                    description=desc,
                     color=SUCCESS_COLOR,
                 ).set_footer(text="Codeforces • Keep Coding!"),
                 ephemeral=True,
