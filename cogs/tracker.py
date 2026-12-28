@@ -46,6 +46,9 @@ CF_PROBLEM_BASE = "https://codeforces.com/problemset/problem/{contest_id}/{index
 class TrackerCog(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
+        self.last_poll_utc: str | None = None
+        self.last_poll_users: int = 0
+        self.last_poll_error: str | None = None
         self.poll_loop.start()
 
     def cog_unload(self) -> None:
@@ -57,26 +60,40 @@ class TrackerCog(commands.Cog):
 
     @tasks.loop(minutes=_POLL_MINUTES)
     async def poll_loop(self) -> None:
-        users = await db.get_all_linked_users()
-        if not users:
-            return
+        try:
+            users = await db.get_all_linked_users()
+            self.last_poll_utc = datetime.now(timezone.utc).isoformat()
+            self.last_poll_users = len(users)
+            self.last_poll_error = None
 
-        log.info("Poll cycle — checking %d user(s).", len(users))
-        channel = self._get_coding_channel()
+            if not users:
+                return
 
-        for user in users:
-            cf_handle  = user["cf_handle"]
-            discord_id = user["discord_id"]
-            try:
-                await self._check_user(cf_handle, discord_id, channel)
-            except Exception:
-                log.exception("Unexpected error polling %s", cf_handle)
-            await asyncio.sleep(_SLEEP_BETWEEN)
+            log.info("Poll cycle — checking %d user(s).", len(users))
+            channel = self._get_coding_channel()
+
+            for user in users:
+                cf_handle  = user["cf_handle"]
+                discord_id = user["discord_id"]
+                try:
+                    await self._check_user(cf_handle, discord_id, channel)
+                except Exception:
+                    log.exception("Unexpected error polling %s", cf_handle)
+                await asyncio.sleep(_SLEEP_BETWEEN)
+        except Exception as exc:
+            # Never let a transient Turso/network error permanently kill poll_loop
+            self.last_poll_error = f"{type(exc).__name__}: {exc}"
+            log.exception("Poll cycle failed — will retry next interval.")
 
     @poll_loop.before_loop
     async def _before_poll(self) -> None:
         await self.bot.wait_until_ready()
         log.info("Tracker poll loop is ready (every %d min).", _POLL_MINUTES)
+
+    @poll_loop.error
+    async def _on_poll_error(self, error: BaseException) -> None:
+        self.last_poll_error = f"{type(error).__name__}: {error}"
+        log.error("Unhandled error in poll_loop: %s", error, exc_info=error)
 
     # ------------------------------------------------------------------
     # Per-user poll

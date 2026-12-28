@@ -96,52 +96,56 @@ class DailyCog(commands.Cog):
 
     @tasks.loop(time=_MIDNIGHT_UTC)
     async def midnight_summary(self) -> None:
-        channel = self._get_coding_channel()
-        if channel is None:
-            log.warning("Midnight summary: CODING_CHANNEL_ID not set or channel not found.")
-            return
-
-        rows = await db.get_daily_leaderboard(limit=10)
-
-        # Role ping
-        role_mention = f"<@&{CPLOVERS_ROLE_ID}> " if CPLOVERS_ROLE_ID else ""
-
-        # Coder of the Day block
-        if rows:
-            winner = rows[0]
-            coder_line = (
-                f"🏆 **Coder of the Day**: <@{winner['discord_id']}> "
-                f"(`{winner['cf_handle']}`) — "
-                f"**{winner['daily_points']} pts** across "
-                f"**{winner['daily_solved']}** problem(s)! 🎉"
-            )
-        else:
-            coder_line = "No problems solved today — let's grind harder tomorrow! 💪"
-
-        content = (
-            f"{role_mention}📊 **Daily Standings are in!**\n{coder_line}"
-        )
-
-        embed = self._build_embed(
-            rows,
-            title="🏆 Daily Codeforces Standings Summary",
-            description=(
-                "Here's how everyone performed in the **last 24 hours**.\n"
-                "New day, fresh grind — good luck! 🚀"
-            ),
-        )
-        embed.timestamp = datetime.now(timezone.utc)
-
         try:
-            await channel.send(content=content, embed=embed)
-            log.info(
-                "Midnight summary posted to #%s (%d entries).",
-                channel.name, len(rows),
+            channel = self._get_coding_channel()
+            if channel is None:
+                log.warning("Midnight summary: CODING_CHANNEL_ID not set or channel not found.")
+                return
+
+            rows = await db.get_daily_leaderboard(limit=10)
+
+            # Role ping
+            role_mention = f"<@&{CPLOVERS_ROLE_ID}> " if CPLOVERS_ROLE_ID else ""
+
+            # Coder of the Day block
+            if rows:
+                winner = rows[0]
+                coder_line = (
+                    f"🏆 **Coder of the Day**: <@{winner['discord_id']}> "
+                    f"(`{winner['cf_handle']}`) — "
+                    f"**{winner['daily_points']} pts** across "
+                    f"**{winner['daily_solved']}** problem(s)! 🎉"
+                )
+            else:
+                coder_line = "No problems solved today — let's grind harder tomorrow! 💪"
+
+            content = (
+                f"{role_mention}📊 **Daily Standings are in!**\n{coder_line}"
             )
-        except discord.Forbidden:
-            log.error("Missing permission to post in channel %s.", channel.id)
-        except discord.HTTPException as exc:
-            log.warning("Failed to post midnight summary: %s", exc)
+
+            embed = self._build_embed(
+                rows,
+                title="🏆 Daily Codeforces Standings Summary",
+                description=(
+                    "Here's how everyone performed in the **last 24 hours**.\n"
+                    "New day, fresh grind — good luck! 🚀"
+                ),
+            )
+            embed.timestamp = datetime.now(timezone.utc)
+
+            try:
+                await channel.send(content=content, embed=embed)
+                log.info(
+                    "Midnight summary posted to #%s (%d entries).",
+                    channel.name, len(rows),
+                )
+            except discord.Forbidden:
+                log.error("Missing permission to post in channel %s.", channel.id)
+            except discord.HTTPException as exc:
+                log.warning("Failed to post midnight summary: %s", exc)
+        except Exception:
+            # Never let a transient DB/network error permanently kill the daily task
+            log.exception("Midnight summary task failed — will retry tomorrow.")
 
     @midnight_summary.before_loop
     async def _before_midnight(self) -> None:
@@ -151,6 +155,10 @@ class DailyCog(commands.Cog):
             _UTC_HOUR, _UTC_MIN,
             (_UTC_HOUR + 5) % 24, (_UTC_MIN + 30) % 60,
         )
+
+    @midnight_summary.error
+    async def _on_midnight_error(self, error: BaseException) -> None:
+        log.error("Unhandled error in midnight_summary: %s", error, exc_info=error)
 
     # ------------------------------------------------------------------
     # Shared embed builder

@@ -28,7 +28,8 @@ async def get_session() -> aiohttp.ClientSession:
     global _SESSION
     if _SESSION is None or _SESSION.closed:
         connector = aiohttp.TCPConnector(limit=10)
-        _SESSION = aiohttp.ClientSession(connector=connector)
+        headers = {"User-Agent": "CP-Chan-Discord-Bot/1.0"}
+        _SESSION = aiohttp.ClientSession(connector=connector, headers=headers)
     return _SESSION
 
 
@@ -60,7 +61,8 @@ async def _get(
             url, params=params, timeout=aiohttp.ClientTimeout(total=timeout)
         ) as resp:
             if resp.status != 200:
-                log.warning("CF API %s → HTTP %s", endpoint, resp.status)
+                snippet = (await resp.text())[:150].replace("\n", " ")
+                log.warning("CF API %s → HTTP %s (%s)", endpoint, resp.status, snippet)
                 return None
             data: dict = await resp.json(content_type=None)
     except asyncio.TimeoutError:
@@ -68,6 +70,9 @@ async def _get(
         return None
     except aiohttp.ClientError as exc:
         log.warning("CF API %s client error: %s", endpoint, exc)
+        return None
+    except ValueError as exc:
+        log.warning("CF API %s invalid JSON response: %s", endpoint, exc)
         return None
 
     if data.get("status") != "OK":

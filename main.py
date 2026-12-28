@@ -75,10 +75,39 @@ class CFBot(commands.Bot):
         """Starts a lightweight async web server for Render / UptimeRobot keep-alive."""
         async def handle_ping(request: web.Request) -> web.Response:
             bot_status = "online" if self.is_ready() else "starting"
+
+            tracker = self.get_cog("TrackerCog")
+            daily = self.get_cog("DailyCog")
+
+            tracker_running = None
+            last_poll_utc = None
+            last_poll_users = None
+            last_poll_error = None
+            if tracker is not None:
+                if self.is_ready() and not tracker.poll_loop.is_running():
+                    log.warning("poll_loop was not running — restarting from health check.")
+                    tracker.poll_loop.restart()
+                tracker_running = tracker.poll_loop.is_running()
+                last_poll_utc = getattr(tracker, "last_poll_utc", None)
+                last_poll_users = getattr(tracker, "last_poll_users", None)
+                last_poll_error = getattr(tracker, "last_poll_error", None)
+
+            daily_running = None
+            if daily is not None:
+                if self.is_ready() and not daily.midnight_summary.is_running():
+                    log.warning("midnight_summary was not running — restarting from health check.")
+                    daily.midnight_summary.restart()
+                daily_running = daily.midnight_summary.is_running()
+
             return web.json_response({
                 "status": "healthy",
                 "bot": bot_status,
-                "latency_ms": round(self.latency * 1000, 2) if self.is_ready() else None
+                "latency_ms": round(self.latency * 1000, 2) if self.is_ready() else None,
+                "tracker_running": tracker_running,
+                "last_poll_utc": last_poll_utc,
+                "last_poll_users": last_poll_users,
+                "last_poll_error": last_poll_error,
+                "daily_task_running": daily_running,
             })
 
         app = web.Application()
