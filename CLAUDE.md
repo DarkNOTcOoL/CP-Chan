@@ -14,7 +14,7 @@ A `discord.py` bot that links Discord accounts to Codeforces handles, polls acce
 ```text
 main.py               # Entry point (CFBot), cog loading, global slash sync, aiohttp health server + self-healing
 db.py                 # Dual-backend async DB layer (Turso cloud via libsql-client HTTPS, aiosqlite local fallback)
-cf_api.py             # Shared aiohttp Codeforces API client (user.info, user.status, paginated backfill)
+cf_api.py             # Shared aiohttp Codeforces API client (user.info, user.status, paginated backfill, cached problemset)
 points.py             # Rating → bot points calculation
 roles.py              # Tier definitions (S1–C3), progress bar helpers, Discord role auto-create/assign/strip
 cogs/
@@ -25,6 +25,7 @@ cogs/
   tracker.py          # Background poll_loop (every 3 min): detects new ACs, awards points, updates roles, announces
   daily.py            # /dailyleaderboard (last 24h top 10) + midnight_summary task pinging @cplovers
   rerate.py           # rerate_loop (every 3 h): adjusts points when unrated problems get a CF rating, announces per user
+  duel.py             # /duel (random rated problem neither player has solved; read-only, no DB writes)
 requirements.txt      # Dependencies
 .python-version       # Pins Render to Python 3.12.5
 .env.example          # Documents all required/optional environment variables
@@ -100,6 +101,7 @@ Public API:
 | `/dailyleaderboard` | `cogs/daily.py` | Last 24h top 10 by `daily_points`, tie-broken by `daily_rating_sum`; shows top problem solved. |
 | `/stats [user]` | `cogs/stats.py` | Live CF profile + server tier + progress bar + rating distribution. |
 | `/solving <problem_id>` | `cogs/solving.py` | Fetches problem details from `problemset.problems` and posts an embed. |
+| `/duel <opponent> <rating_min> <rating_max>` | `cogs/duel.py` | Posts a random problem in the rating range that neither player has solved, checked against both full CF histories plus our DB. Both must be linked. Read-only: no duel tracking yet. Errors are ephemeral, the duel is public. |
 
 ---
 
@@ -150,6 +152,9 @@ Documented in `.env.example` (never commit `.env`):
 7. **`solved_problems.rating IS NULL` means "not reconciled"**: `apply_problem_rating` relies on it for exactly-once adjustment. Don't store placeholder ratings, and don't set `rating` without adjusting points in the same `_batch`.
 8. **Re-rating announcements are claimed before sending**: a crash mid-send may drop a message but never repeats one; if Discord rejects the send, the claim is released and retried.
 9. **`tasks.Loop.restart()` is a no-op on a loop that has already stopped** — use `start()` to revive one.
+10. **Ephemeral errors need an ephemeral `defer()`**: Discord ignores `ephemeral=True` on the first follow-up after a public `defer()`. A command with private errors and a public result (see `cogs/duel.py`) defers ephemerally, edits that response for errors, and posts the result as a separate follow-up.
+11. **Problemset cache (`cf_api.py`)**: `get_problemset_problems(max_age=...)` reuses the last result if it is recent enough. `rerate_loop` must keep the default (`0`, always fetch) so it sees new ratings.
+12. **`get_all_accepted(handle, strict=True)`** returns `None` if any page fails. Use it wherever a partial history would give a wrong answer.
 
 ---
 

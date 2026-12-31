@@ -57,6 +57,7 @@ COGS = [
     "cogs.tracker",
     "cogs.daily",
     "cogs.rerate",
+    "cogs.duel",
 ]
 
 
