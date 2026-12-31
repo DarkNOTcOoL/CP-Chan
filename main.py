@@ -81,6 +81,7 @@ class CFBot(commands.Bot):
             daily = self.get_cog("DailyCog")
             rerate = self.get_cog("RerateCog")
 
+            # Revive stopped loops with start(): restart() is a no-op on a finished loop
             tracker_running = None
             last_poll_utc = None
             last_poll_users = None
@@ -88,7 +89,7 @@ class CFBot(commands.Bot):
             if tracker is not None:
                 if self.is_ready() and not tracker.poll_loop.is_running():
                     log.warning("poll_loop was not running — restarting from health check.")
-                    tracker.poll_loop.restart()
+                    tracker.poll_loop.start()
                 tracker_running = tracker.poll_loop.is_running()
                 last_poll_utc = getattr(tracker, "last_poll_utc", None)
                 last_poll_users = getattr(tracker, "last_poll_users", None)
@@ -98,14 +99,13 @@ class CFBot(commands.Bot):
             if daily is not None:
                 if self.is_ready() and not daily.midnight_summary.is_running():
                     log.warning("midnight_summary was not running — restarting from health check.")
-                    daily.midnight_summary.restart()
+                    daily.midnight_summary.start()
                 daily_running = daily.midnight_summary.is_running()
 
             rerate_running = None
             if rerate is not None:
                 if self.is_ready() and not rerate.rerate_loop.is_running():
                     log.warning("rerate_loop was not running — restarting from health check.")
-                    # start(), not restart(): restart() is a no-op on a finished loop
                     rerate.rerate_loop.start()
                 rerate_running = rerate.rerate_loop.is_running()
 

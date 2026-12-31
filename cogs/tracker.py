@@ -30,7 +30,7 @@ from discord.ext import commands, tasks
 import cf_api
 import db
 from points import calculate_points
-from roles import get_tier, tier_badge, update_user_roles
+from roles import get_tier, sync_roles_by_id, tier_badge
 
 log = logging.getLogger("cf-bot.tracker")
 
@@ -161,7 +161,9 @@ class TrackerCog(commands.Cog):
             if not inserted:
                 continue
 
+            old_tier     = get_tier(running_pts)
             running_pts += solve["points"]
+            new_tier     = get_tier(running_pts)
 
             log.info(
                 "New solve — %s: %s (+%d pts, total %d)",
@@ -169,15 +171,13 @@ class TrackerCog(commands.Cog):
             )
 
             # ── Role update across all guilds ─────────────────────────
+            await sync_roles_by_id(self.bot.guilds, discord_id, running_pts)
+
+            # Judge promotions by points, not by the roles the member held: a role
+            # that was merely missing gets repaired above without a false promotion.
             promotion: tuple[str | None, str | None] | None = None
-            for guild in self.bot.guilds:
-                member = guild.get_member(int(discord_id))
-                if member is None:
-                    continue
-                old_t, new_t = await update_user_roles(guild, member, running_pts)
-                # Record first detected promotion (should be the same in every guild)
-                if promotion is None and old_t != new_t and new_t is not None:
-                    promotion = (old_t, new_t)
+            if new_tier is not None and new_tier != old_tier:
+                promotion = (old_tier[0] if old_tier else None, new_tier[0])
 
             # ── Announcement ─────────────────────────────────────────
             if channel:

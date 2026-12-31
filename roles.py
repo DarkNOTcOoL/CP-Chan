@@ -26,6 +26,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 
+import aiohttp
 import discord
 
 log = logging.getLogger("cf-bot.roles")
@@ -241,7 +242,7 @@ async def sync_roles_by_id(
             member = await guild.fetch_member(int(discord_id))
         except discord.NotFound:
             continue   # not in this guild
-        except discord.HTTPException as exc:
+        except (discord.HTTPException, aiohttp.ClientError, OSError) as exc:
             log.warning("Could not fetch member %s in '%s': %s", discord_id, guild.name, exc)
             continue
         await update_user_roles(guild, member, points)
