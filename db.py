@@ -252,6 +252,47 @@ async def link_user(discord_id: str, cf_handle: str) -> None:
     )
 
 
+async def rename_handle(discord_id: str, old_handle: str, new_handle: str) -> bool:
+    """
+    Follow a Codeforces handle change: same account, new name.
+
+    Moves the user row and all their history to ``new_handle`` atomically;
+    points stay as they are.  Returns False (nothing changed) if the new handle
+    is already linked to another Discord user.
+    """
+    if old_handle.lower() == new_handle.lower():
+        return True   # handles are case-insensitive in the DB
+    return await _batch([
+        # Leftovers of a former link under the new name would collide with the move.
+        # Only touched while nobody is linked to that name.
+        (
+            """
+            DELETE FROM solved_problems
+            WHERE cf_handle = ?
+              AND EXISTS (SELECT 1 FROM users WHERE discord_id = ? AND cf_handle = ?)
+              AND NOT EXISTS (SELECT 1 FROM users WHERE cf_handle = ?)
+            """,
+            [new_handle, discord_id, old_handle, new_handle],
+        ),
+        (
+            "UPDATE users SET cf_handle = ? WHERE discord_id = ? AND cf_handle = ?",
+            [new_handle, discord_id, old_handle],
+        ),
+        (
+            """
+            UPDATE solved_problems SET cf_handle = ?
+            WHERE cf_handle = ?
+              AND EXISTS (SELECT 1 FROM users WHERE discord_id = ? AND cf_handle = ?)
+            """,
+            [new_handle, old_handle, discord_id, new_handle],
+        ),
+        (
+            "UPDATE rating_adjustments SET cf_handle = ? WHERE discord_id = ? AND cf_handle = ?",
+            [new_handle, discord_id, old_handle],
+        ),
+    ])
+
+
 async def unlink_user(discord_id: str) -> bool:
     """
     Remove a user and all their solved history from the DB.

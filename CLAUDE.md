@@ -80,6 +80,7 @@ Public API:
 - `init_db()`, `close_db()`
 - `get_user_by_discord_id(discord_id)`, `get_user_by_cf_handle(cf_handle)`
 - `link_user(discord_id, cf_handle)` (upsert), `unlink_user(discord_id)` (deletes `solved_problems`, `rating_adjustments`, then `users`)
+- `rename_handle(discord_id, old_handle, new_handle) -> bool` (moves user + history to a renamed CF handle; points unchanged)
 - `add_solved_problem(cf_handle, problem_key, rating, points, solved_at) -> bool`
 - `get_all_solved_keys(cf_handle) -> set[str]`
 - `get_all_linked_users() -> list[dict]`
@@ -155,6 +156,7 @@ Documented in `.env.example` (never commit `.env`):
 10. **Ephemeral errors need an ephemeral `defer()`**: Discord ignores `ephemeral=True` on the first follow-up after a public `defer()`. A command with private errors and a public result (see `cogs/duel.py`) defers ephemerally, edits that response for errors, and posts the result as a separate follow-up.
 11. **Problemset cache (`cf_api.py`)**: `get_problemset_problems(max_age=...)` reuses the last result if it is recent enough. `rerate_loop` must keep the default (`0`, always fetch) so it sees new ratings.
 12. **`get_all_accepted(handle, strict=True)`** returns `None` if any page fails. Use it wherever a partial history would give a wrong answer.
+13. **Codeforces accounts can be renamed**: `user.status` fails for the old handle ("not found") while `user.info` resolves it to the new one. `poll_loop` checks for this whenever a user has no submissions and updates the DB through `rename_handle()`.
 
 ---
 

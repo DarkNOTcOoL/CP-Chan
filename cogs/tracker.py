@@ -37,6 +37,7 @@ log = logging.getLogger("cf-bot.tracker")
 _POLL_MINUTES  = 3
 _SLEEP_BETWEEN = 1.0   # seconds between user polls
 _RECENT_COUNT  = 50    # submissions to fetch per poll
+_RENAME_COUNT  = 1_000 # submissions to fetch once after a handle change
 
 SOLVE_COLOR     = 0x22C55E   # green  — regular solve
 PROMOTE_COLOR   = 0xF59E0B   # amber  — promotion solve
@@ -107,7 +108,13 @@ class TrackerCog(commands.Cog):
     ) -> None:
         submissions = await cf_api.get_user_status(cf_handle, from_=1, count=_RECENT_COUNT)
         if not submissions:
-            return
+            # Either no submissions, CF trouble, or the account was renamed
+            new_handle = await self._follow_rename(cf_handle, discord_id)
+            if new_handle is None:
+                return
+            cf_handle = new_handle
+            # Solves were missed since the rename, so look further back this once
+            submissions = await cf_api.get_user_status(cf_handle, count=_RENAME_COUNT)
 
         stored_keys = await db.get_all_solved_keys(cf_handle)
 
@@ -185,6 +192,26 @@ class TrackerCog(commands.Cog):
                     channel, discord_id, cf_handle, solve,
                     running_pts, promotion,
                 )
+
+    async def _follow_rename(self, cf_handle: str, discord_id: str) -> str | None:
+        """
+        Return the new handle if the CF account was renamed (and update the DB).
+
+        user.status rejects a former handle, but user.info still resolves it to
+        the account's current one.
+        """
+        info = await cf_api.get_user_info(cf_handle)
+        new_handle = (info or {}).get("handle", cf_handle)
+        if new_handle.lower() == cf_handle.lower():
+            return None
+        if not await db.rename_handle(discord_id, cf_handle, new_handle):
+            log.warning(
+                "%s is now %s on CF, but that handle is linked to another user.",
+                cf_handle, new_handle,
+            )
+            return None
+        log.info("CF handle changed: %s → %s", cf_handle, new_handle)
+        return new_handle
 
     # ------------------------------------------------------------------
     # Announcement embed
