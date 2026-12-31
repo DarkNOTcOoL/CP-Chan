@@ -73,6 +73,25 @@ _DDL: list[str] = [
     )
     """,
     "CREATE INDEX IF NOT EXISTS idx_solved_handle ON solved_problems(cf_handle COLLATE NOCASE)",
+    # Rows still waiting for a CF rating. Keeps the re-rating lookups cheap.
+    "CREATE INDEX IF NOT EXISTS idx_solved_unrated ON solved_problems(problem_key) WHERE rating IS NULL",
+    # One row per solve whose points changed when its problem received a rating.
+    # Doubles as the Discord notification outbox: notified_at IS NULL = not yet announced.
+    """
+    CREATE TABLE IF NOT EXISTS rating_adjustments (
+        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        discord_id   TEXT    NOT NULL,
+        cf_handle    TEXT    NOT NULL COLLATE NOCASE,
+        problem_key  TEXT    NOT NULL,
+        problem_name TEXT    NOT NULL,
+        new_rating   INTEGER NOT NULL,
+        old_points   INTEGER NOT NULL,
+        new_points   INTEGER NOT NULL,
+        adjusted_at  TEXT    NOT NULL,
+        notified_at  TEXT,
+        notify_token TEXT
+    )
+    """,
 ]
 
 # ---------------------------------------------------------------------------
@@ -248,6 +267,7 @@ async def unlink_user(discord_id: str) -> bool:
     cf_handle = user["cf_handle"]
     # Delete solved history first (no FK constraint, but keeps DB clean)
     await _exec("DELETE FROM solved_problems WHERE cf_handle = ?", [cf_handle])
+    await _exec("DELETE FROM rating_adjustments WHERE discord_id = ?", [discord_id])
     await _exec("DELETE FROM users WHERE discord_id = ?", [discord_id])
     return True
 
@@ -296,6 +316,121 @@ async def get_all_solved_keys(cf_handle: str) -> set[str]:
 async def get_all_linked_users() -> list[dict[str, Any]]:
     """Return every row in the users table (discord_id + cf_handle)."""
     return await _rows("SELECT discord_id, cf_handle FROM users")
+
+# ---------------------------------------------------------------------------
+# Retroactive re-rating (unrated problems that later receive a CF rating)
+# ---------------------------------------------------------------------------
+
+async def get_unrated_solves() -> list[dict[str, Any]]:
+    """Return (cf_handle, problem_key) for every linked user's unrated solve."""
+    return await _rows(
+        """
+        SELECT s.cf_handle, s.problem_key
+        FROM   solved_problems s
+        JOIN   users u ON u.cf_handle = s.cf_handle
+        WHERE  s.rating IS NULL
+        """
+    )
+
+
+async def apply_problem_rating(
+    problem_key:  str,
+    problem_name: str,
+    rating:       int,
+    new_points:   int,
+) -> bool:
+    """
+    Reconcile every linked user's unrated solve of ``problem_key`` atomically.
+
+    ``rating IS NULL`` is the "not reconciled yet" marker, and it is tested and
+    cleared inside the same transaction that moves the points.  Running this
+    again (restart, re-poll, two overlapping instances) therefore matches no
+    rows and changes nothing.  ``solved_at`` is never written.
+
+    Statement order matters: the first two read the old ``points_awarded``,
+    the last one overwrites it.  Solves with a zero delta get their rating
+    stored but no ``rating_adjustments`` row, hence no notification.
+    """
+    now = datetime.now(timezone.utc).isoformat()
+    return await _batch([
+        (
+            """
+            INSERT INTO rating_adjustments
+                (discord_id, cf_handle, problem_key, problem_name,
+                 new_rating, old_points, new_points, adjusted_at)
+            SELECT u.discord_id, s.cf_handle, s.problem_key, ?, ?, s.points_awarded, ?, ?
+            FROM   solved_problems s
+            JOIN   users u ON u.cf_handle = s.cf_handle
+            WHERE  s.problem_key = ? AND s.rating IS NULL AND s.points_awarded <> ?
+            """,
+            [problem_name, rating, new_points, now, problem_key, new_points],
+        ),
+        (
+            """
+            UPDATE users
+            SET total_points = total_points + (
+                SELECT ? - s.points_awarded
+                FROM   solved_problems s
+                WHERE  s.cf_handle = users.cf_handle
+                  AND  s.problem_key = ? AND s.rating IS NULL
+            )
+            WHERE cf_handle IN (
+                SELECT cf_handle FROM solved_problems
+                WHERE  problem_key = ? AND rating IS NULL
+            )
+            """,
+            [new_points, problem_key, problem_key],
+        ),
+        (
+            """
+            UPDATE solved_problems
+            SET rating = ?, points_awarded = ?
+            WHERE problem_key = ? AND rating IS NULL
+              AND cf_handle IN (SELECT cf_handle FROM users)
+            """,
+            [rating, new_points, problem_key],
+        ),
+    ])
+
+
+async def get_pending_adjustments() -> list[dict[str, Any]]:
+    """Return all point adjustments that have not been announced yet."""
+    return await _rows(
+        """
+        SELECT id, discord_id, cf_handle, problem_key, problem_name,
+               new_rating, old_points, new_points
+        FROM   rating_adjustments
+        WHERE  notified_at IS NULL
+        ORDER BY discord_id, id
+        """
+    )
+
+
+async def claim_adjustments(ids: list[int], token: str) -> set[int]:
+    """
+    Mark adjustments as announced *before* sending, and return the ids won.
+
+    Claiming first means a crash mid-send can lose a message but never repeat
+    one.  The token tells apart two instances racing during a deploy.
+    """
+    marks = ",".join("?" * len(ids))
+    await _exec(
+        f"""
+        UPDATE rating_adjustments SET notified_at = ?, notify_token = ?
+        WHERE  notified_at IS NULL AND id IN ({marks})
+        """,
+        [datetime.now(timezone.utc).isoformat(), token, *ids],
+    )
+    rows = await _rows("SELECT id FROM rating_adjustments WHERE notify_token = ?", [token])
+    return {r["id"] for r in rows}
+
+
+async def release_adjustments(token: str) -> None:
+    """Undo a claim after Discord rejected the message, so it is retried later."""
+    await _exec(
+        "UPDATE rating_adjustments SET notified_at = NULL, notify_token = NULL WHERE notify_token = ?",
+        [token],
+    )
 
 # ---------------------------------------------------------------------------
 # Leaderboard (all-time)

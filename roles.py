@@ -18,12 +18,15 @@ Public API
   tier_badge(points)      → str   e.g. "🔵 S3"
   rank_progress(points)   → str   progress-bar string
   update_user_roles(...)  → (old_tier_name, new_tier_name)
+  sync_roles_by_id(...)   → None  (all guilds, fetches uncached members)
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 
+import aiohttp
 import discord
 
 log = logging.getLogger("cf-bot.roles")
@@ -222,3 +225,24 @@ async def update_user_roles(
     )
     return old_tier_name, target_name
 
+
+async def sync_roles_by_id(
+    guilds:     Sequence[discord.Guild],
+    discord_id: str,
+    points:     int,
+) -> None:
+    """
+    Bring a user's tier role in line with ``points`` in every guild they're in.
+
+    Always fetches the member: without the privileged members intent the cache
+    is usually empty, and a cached member's role list may be stale.
+    """
+    for guild in guilds:
+        try:
+            member = await guild.fetch_member(int(discord_id))
+        except discord.NotFound:
+            continue   # not in this guild
+        except (discord.HTTPException, aiohttp.ClientError, OSError) as exc:
+            log.warning("Could not fetch member %s in '%s': %s", discord_id, guild.name, exc)
+            continue
+        await update_user_roles(guild, member, points)

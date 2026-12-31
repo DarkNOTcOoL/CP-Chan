@@ -114,6 +114,21 @@ async def get_user_status(
     return result if isinstance(result, list) else []
 
 
+async def get_problemset_problems() -> dict[str, dict[str, Any]] | None:
+    """
+    Fetch the whole problemset in one call, keyed by problem_key ("2050A").
+    Returns None on failure so callers can tell "API down" from "no match".
+    """
+    result = await _get("problemset.problems", {}, timeout=30.0)   # multi-MB payload
+    if not isinstance(result, dict) or not result.get("problems"):
+        return None
+    return {
+        f"{p['contestId']}{p.get('index', '')}": p
+        for p in result["problems"]
+        if p.get("contestId")
+    }
+
+
 async def get_all_accepted(handle: str) -> list[dict[str, Any]]:
     """
     Paginate through the full submission history for `handle` and return

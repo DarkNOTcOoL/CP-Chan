@@ -18,6 +18,9 @@ A full-featured Discord bot built with `discord.py` v2.0+ and SQLite that brings
   - Awards custom weighted points according to problem difficulty.
   - Sends congratulatory embeds directly to the `#coding` channel.
 
+- **Retroactive Rating Updates**:
+  - Unrated problems award the default points right away; once Codeforces publishes a rating, points and rank roles are adjusted automatically (checked every 3 hours) and solvers are notified.
+
 - **Dynamic Discord Rank Roles**:
   - Automatically creates and manages tiered roles on the server:
     - `S1`: 100+ points
@@ -37,6 +40,7 @@ dccpbot/
 ├── cogs/
 │   ├── leaderboard.py    # /leaderboard command
 │   ├── link.py           # /link command + history backfill
+│   ├── rerate.py         # Adjusts points when unrated problems get a rating
 │   ├── solving.py        # /solving command
 │   ├── stats.py          # /stats command + progress bar
 │   └── tracker.py        # Background CF submission tracker & announcements
