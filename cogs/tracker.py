@@ -111,10 +111,6 @@ class TrackerCog(commands.Cog):
 
         stored_keys = await db.get_all_solved_keys(cf_handle)
 
-        # Snapshot points BEFORE this batch so we can detect promotions
-        user_row     = await db.get_user_by_cf_handle(cf_handle)
-        running_pts  = user_row["total_points"] if user_row else 0
-
         # Collect new accepted solves; deduplicate within this batch
         seen_this_batch: set[str] = set()
         new_solves: list[dict]    = []
@@ -150,6 +146,11 @@ class TrackerCog(commands.Cog):
             })
 
         for solve in new_solves:
+            # Read the total right before each insert: cogs/rerate.py may adjust it
+            # concurrently, and a stale value would mis-assign the rank role.
+            user_row    = await db.get_user_by_cf_handle(cf_handle)
+            running_pts = user_row["total_points"] if user_row else 0
+
             inserted = await db.add_solved_problem(
                 cf_handle,
                 solve["problem_key"],
@@ -160,7 +161,6 @@ class TrackerCog(commands.Cog):
             if not inserted:
                 continue
 
-            prev_pts     = running_pts
             running_pts += solve["points"]
 
             log.info(

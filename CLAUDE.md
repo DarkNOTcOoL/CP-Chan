@@ -24,6 +24,7 @@ cogs/
   solving.py          # /solving <problem_id> (posts problem info from problemset.problems)
   tracker.py          # Background poll_loop (every 3 min): detects new ACs, awards points, updates roles, announces
   daily.py            # /dailyleaderboard (last 24h top 10) + midnight_summary task pinging @cplovers
+  rerate.py           # rerate_loop (every 3 h): adjusts points when unrated problems get a CF rating, announces per user
 requirements.txt      # Dependencies
 .python-version       # Pins Render to Python 3.12.5
 .env.example          # Documents all required/optional environment variables
@@ -56,6 +57,20 @@ solved_problems (
     solved_at      TEXT    NOT NULL,   -- UTC ISO-8601 string
     UNIQUE(cf_handle, problem_key)
 )
+
+rating_adjustments (                   -- audit log + Discord outbox for retroactive re-ratings
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    discord_id     TEXT    NOT NULL,
+    cf_handle      TEXT    NOT NULL COLLATE NOCASE,
+    problem_key    TEXT    NOT NULL,
+    problem_name   TEXT    NOT NULL,
+    new_rating     INTEGER NOT NULL,
+    old_points     INTEGER NOT NULL,
+    new_points     INTEGER NOT NULL,
+    adjusted_at    TEXT    NOT NULL,
+    notified_at    TEXT,               -- NULL = not announced yet
+    notify_token   TEXT
+)
 ```
 
 Internal helpers in `db.py`: `_rows`, `_one`, `_exec` (single write), `_batch` (atomic multi-statement write; returns `False` on UNIQUE/CONSTRAINT errors).
@@ -63,10 +78,12 @@ Internal helpers in `db.py`: `_rows`, `_one`, `_exec` (single write), `_batch` (
 Public API:
 - `init_db()`, `close_db()`
 - `get_user_by_discord_id(discord_id)`, `get_user_by_cf_handle(cf_handle)`
-- `link_user(discord_id, cf_handle)` (upsert), `unlink_user(discord_id)` (deletes `solved_problems` then `users`)
+- `link_user(discord_id, cf_handle)` (upsert), `unlink_user(discord_id)` (deletes `solved_problems`, `rating_adjustments`, then `users`)
 - `add_solved_problem(cf_handle, problem_key, rating, points, solved_at) -> bool`
 - `get_all_solved_keys(cf_handle) -> set[str]`
 - `get_all_linked_users() -> list[dict]`
+- `get_unrated_solves()`, `apply_problem_rating(problem_key, problem_name, rating, new_points) -> bool` (atomic, idempotent)
+- `get_pending_adjustments()`, `claim_adjustments(ids, token) -> set[int]`, `release_adjustments(token)`
 - `get_leaderboard(limit=15)`
 - `get_daily_leaderboard(limit=10)` (primary sort: `daily_points DESC`, tie-breaker: `daily_rating_sum DESC`)
 - `get_user_stats(cf_handle)`
@@ -90,7 +107,8 @@ Public API:
 
 - **`TrackerCog.poll_loop`** (`cogs/tracker.py`): runs every 3 minutes with a 1s sleep between users, fetches last 50 submissions per user (`user.status`), skips gym/non-standard problems (no `contestId`), inserts new unique ACs, updates roles, and announces solves/promotions in `CODING_CHANNEL_ID`.
 - **`DailyCog.midnight_summary`** (`cogs/daily.py`): runs daily at `DAILY_UTC_HOUR:DAILY_UTC_MINUTE` (default `18:30` UTC = `00:00` IST). Pings `<@&CPLOVERS_ROLE_ID>` and crowns Coder of the Day. No DB reset is needed — `/dailyleaderboard` uses a sliding 24-hour window.
-- **Health server** (`main.py`): listens on `0.0.0.0:$PORT` (default `8080`) with `GET /` and `GET /health`. Returns `status`, `bot`, `latency_ms`, `tracker_running`, `last_poll_utc`, `last_poll_users`, `last_poll_error`, and `daily_task_running`. Auto-restarts `poll_loop` or `midnight_summary` if either is stopped when pinged.
+- **`RerateCog.rerate_loop`** (`cogs/rerate.py`): runs at startup and every 3 hours. Fetches `problemset.problems` once, reconciles every solve with `rating IS NULL` whose problem is now rated, re-syncs roles, and posts one grouped message per user. Problems the problemset doesn't list (the other ID of a shared Div. 1/Div. 2 problem) are looked up through one `user.status` call per affected user.
+- **Health server** (`main.py`): listens on `0.0.0.0:$PORT` (default `8080`) with `GET /` and `GET /health`. Returns `status`, `bot`, `latency_ms`, `tracker_running`, `last_poll_utc`, `last_poll_users`, `last_poll_error`, `daily_task_running`, `rerate_running`, `last_rerate_utc`, `last_rerate_error`, and `unrated_solves_pending`. Restarts `rerate_loop` if it is stopped when pinged.
 
 ---
 
@@ -129,6 +147,9 @@ Documented in `.env.example` (never commit `.env`):
 4. **SQLite/libSQL timestamp comparisons (`db.py`)**: `solved_at` stores ISO-8601 strings with `+00:00` suffix, which SQLite's `datetime()` doesn't parse directly — `get_daily_leaderboard` normalizes via `REPLACE(SUBSTR(solved_at, 1, 19), 'T', ' ')`.
 5. **Codeforces API handling (`cf_api.py`)**: Shared session uses a custom `User-Agent` header (`CP-Chan-Discord-Bot/1.0`), catches `ValueError` for non-JSON responses, and logs response snippets on non-200 HTTP statuses.
 6. **Discord intents (`main.py`)**: Uses `discord.Intents.default()` (no privileged `members` intent), so `guild.get_member()` can return `None` if a member isn't cached.
+7. **`solved_problems.rating IS NULL` means "not reconciled"**: `apply_problem_rating` relies on it for exactly-once adjustment. Don't store placeholder ratings, and don't set `rating` without adjusting points in the same `_batch`.
+8. **Re-rating announcements are claimed before sending**: a crash mid-send may drop a message but never repeats one; if Discord rejects the send, the claim is released and retried.
+9. **`tasks.Loop.restart()` is a no-op on a loop that has already stopped** — use `start()` to revive one.
 
 ---
 
