@@ -329,6 +329,48 @@ async def unlink_user(discord_id: str) -> bool:
     await _exec("DELETE FROM users WHERE discord_id = ?", [discord_id])
     return True
 
+async def get_mismatched_totals() -> list[dict[str, Any]]:
+    """
+    Return users whose total_points differs from the sum of their recorded solves.
+    Each row: discord_id, cf_handle, total_points, actual_points.
+    """
+    return await _rows(
+        """
+        SELECT * FROM (
+            SELECT u.discord_id, u.cf_handle, u.total_points,
+                   (
+                       SELECT COALESCE(SUM(s.points_awarded), 0)
+                       FROM   solved_problems s
+                       WHERE  s.cf_handle = u.cf_handle
+                   ) AS actual_points
+            FROM users u
+        ) AS t
+        WHERE total_points <> actual_points
+        ORDER BY cf_handle
+        """
+    )
+
+
+async def recalculate_total(discord_id: str) -> None:
+    """
+    Set a user's total_points to the sum of their recorded solves.
+
+    The sum is computed inside the UPDATE, so a solve credited at the same time
+    can't be lost, and repeating the call changes nothing.
+    """
+    await _exec(
+        """
+        UPDATE users
+        SET total_points = (
+            SELECT COALESCE(SUM(s.points_awarded), 0)
+            FROM   solved_problems s
+            WHERE  s.cf_handle = users.cf_handle
+        )
+        WHERE discord_id = ?
+        """,
+        [discord_id],
+    )
+
 # ---------------------------------------------------------------------------
 # Solved-problem helpers
 # ---------------------------------------------------------------------------

@@ -81,6 +81,7 @@ Public API:
 - `get_user_by_discord_id(discord_id)`, `get_user_by_cf_handle(cf_handle)`
 - `link_user(discord_id, cf_handle)` (upsert; sets `total_points` to the points already recorded for that handle), `unlink_user(discord_id)` (deletes `solved_problems`, `rating_adjustments`, then `users`)
 - `rename_handle(discord_id, old_handle, new_handle) -> bool` (moves user + history to a renamed CF handle; points unchanged)
+- `get_mismatched_totals()`, `recalculate_total(discord_id)` (sets `total_points` to the sum of recorded solves; idempotent)
 - `add_solved_problem(cf_handle, problem_key, rating, points, solved_at) -> bool`
 - `get_all_solved_keys(cf_handle) -> set[str]`
 - `get_all_linked_users() -> list[dict]`
@@ -110,7 +111,7 @@ Public API:
 
 - **`TrackerCog.poll_loop`** (`cogs/tracker.py`): runs every 3 minutes with a 1s sleep between users, fetches last 50 submissions per user (`user.status`), skips gym/non-standard problems (no `contestId`), inserts new unique ACs, updates roles, and announces solves/promotions in `CODING_CHANNEL_ID`.
 - **`DailyCog.midnight_summary`** (`cogs/daily.py`): runs daily at `DAILY_UTC_HOUR:DAILY_UTC_MINUTE` (default `18:30` UTC = `00:00` IST). Pings `<@&CPLOVERS_ROLE_ID>` and crowns Coder of the Day. No DB reset is needed — `/dailyleaderboard` uses a sliding 24-hour window.
-- **`RerateCog.rerate_loop`** (`cogs/rerate.py`): runs at startup and every 3 hours. Fetches `problemset.problems` once, reconciles every solve with `rating IS NULL` whose problem is now rated, re-syncs roles, and posts one grouped message per user. Problems the problemset doesn't list (the other ID of a shared Div. 1/Div. 2 problem) are looked up through one `user.status` call per affected user.
+- **`RerateCog.rerate_loop`** (`cogs/rerate.py`): runs at startup and every 3 hours. Fetches `problemset.problems` once, reconciles every solve with `rating IS NULL` whose problem is now rated, re-syncs roles, and posts one grouped message per user. Problems the problemset doesn't list (the other ID of a shared Div. 1/Div. 2 problem) are looked up through one `user.status` call per affected user. The first run after startup also corrects any `total_points` that doesn't match the recorded solves and posts one summary without pings if something changed.
 - **Health server** (`main.py`): listens on `0.0.0.0:$PORT` (default `8080`) with `GET /` and `GET /health`. Returns `status`, `bot`, `latency_ms`, `tracker_running`, `last_poll_utc`, `last_poll_users`, `last_poll_error`, `daily_task_running`, `rerate_running`, `last_rerate_utc`, `last_rerate_error`, and `unrated_solves_pending`. Restarts `poll_loop`, `midnight_summary`, or `rerate_loop` if any of them is stopped when pinged.
 
 ---
@@ -157,7 +158,7 @@ Documented in `.env.example` (never commit `.env`):
 11. **Problemset cache (`cf_api.py`)**: `get_problemset_problems(max_age=...)` reuses the last result if it is recent enough. `rerate_loop` must keep the default (`0`, always fetch) so it sees new ratings.
 12. **`get_all_accepted(handle, strict=True)`** returns `None` if any page fails. Use it wherever a partial history would give a wrong answer.
 13. **Codeforces accounts can be renamed**: `user.status` fails for the old handle ("not found") while `user.info` resolves it to the new one. `poll_loop` checks for this whenever a user has no submissions and updates the DB through `rename_handle()`.
-14. **`total_points` belongs to the linked handle**: it must equal the sum of `points_awarded` for the current `cf_handle`. Switching handles with `/link` does not carry over the old handle's points.
+14. **`total_points` belongs to the linked handle**: it must equal the sum of `points_awarded` for the current `cf_handle`. Switching handles with `/link` does not carry over the old handle's points. `rerate_loop` enforces this once per startup, so points that aren't backed by a `solved_problems` row (e.g. a manual bonus in `total_points`) get removed.
 
 ---
 
