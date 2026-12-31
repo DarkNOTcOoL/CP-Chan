@@ -9,6 +9,7 @@ A full-featured Discord bot built with `discord.py` v2.0+ and SQLite that brings
 - **Slash Commands**:
   - `/solving <problem_id>` — Announce that you are solving a Codeforces problem (e.g. `/solving 213A`, `/solving 1900B`) with problem details, rating, and tags.
   - `/link <cf_handle>` — Link your Discord account to your Codeforces handle. Automatically backfills your past accepted submissions to jump-start your points and assigns your rank role.
+  - `/duel <opponent> <rating_min> <rating_max>` — Challenge another linked member to a random problem in the rating range that neither of you has solved (e.g. `/duel @friend 1200 1500`).
   - `/leaderboard` — Display the server's top coders sorted by total points with rank badges, solve counts, and Codeforces handles.
   - `/stats [user]` — View detailed user statistics, live Codeforces rating/rank, tier progress bar, and problem rating distribution breakdown.
 
@@ -38,6 +39,7 @@ A full-featured Discord bot built with `discord.py` v2.0+ and SQLite that brings
 ```
 dccpbot/
 ├── cogs/
+│   ├── duel.py           # /duel command
 │   ├── leaderboard.py    # /leaderboard command
 │   ├── link.py           # /link command + history backfill
 │   ├── rerate.py         # Adjusts points when unrated problems get a rating

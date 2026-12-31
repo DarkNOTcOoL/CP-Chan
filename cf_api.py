@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import Any
 
 import aiohttp
@@ -18,6 +19,10 @@ log = logging.getLogger("cf-bot.api")
 
 CF_BASE = "https://codeforces.com/api"
 _SESSION: aiohttp.ClientSession | None = None
+
+# Last successful problemset.problems result and when it was fetched (monotonic)
+_PROBLEMSET: dict[str, dict[str, Any]] | None = None
+_PROBLEMSET_AT: float = 0.0
 
 # ---------------------------------------------------------------------------
 # Session lifecycle
@@ -114,27 +119,42 @@ async def get_user_status(
     return result if isinstance(result, list) else []
 
 
-async def get_problemset_problems() -> dict[str, dict[str, Any]] | None:
+async def get_problemset_problems(max_age: float = 0.0) -> dict[str, dict[str, Any]] | None:
     """
     Fetch the whole problemset in one call, keyed by problem_key ("2050A").
     Returns None on failure so callers can tell "API down" from "no match".
+
+    A result fetched less than `max_age` seconds ago is reused from memory; the
+    default always fetches.  The returned dict is shared — don't modify it.
     """
+    global _PROBLEMSET, _PROBLEMSET_AT
+    if _PROBLEMSET is not None and time.monotonic() - _PROBLEMSET_AT < max_age:
+        return _PROBLEMSET
+
     result = await _get("problemset.problems", {}, timeout=30.0)   # multi-MB payload
     if not isinstance(result, dict) or not result.get("problems"):
         return None
-    return {
+    _PROBLEMSET = {
         f"{p['contestId']}{p.get('index', '')}": p
         for p in result["problems"]
         if p.get("contestId")
     }
+    _PROBLEMSET_AT = time.monotonic()
+    return _PROBLEMSET
 
 
-async def get_all_accepted(handle: str) -> list[dict[str, Any]]:
+async def get_all_accepted(
+    handle: str,
+    strict: bool = False,
+) -> list[dict[str, Any]] | None:
     """
     Paginate through the full submission history for `handle` and return
     only accepted (verdict == "OK") submissions.
 
-    Used for the initial backfill on /link.
+    If a page fails, returns what was fetched so far, or None when `strict` is
+    set (for callers that would be wrong with an incomplete history).
+
+    Used for the initial backfill on /link and (strict) by /duel.
     Sleeps 1 s between pages to respect the CF rate limit.
     """
     accepted: list[dict] = []
@@ -146,6 +166,8 @@ async def get_all_accepted(handle: str) -> list[dict[str, Any]]:
             "user.status",
             {"handle": handle, "from": from_, "count": page_size},
         )
+        if strict and not isinstance(batch, list):
+            return None
         if not isinstance(batch, list) or not batch:
             break
 
