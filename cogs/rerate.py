@@ -11,7 +11,8 @@ New contest problems are unrated for a while, so solves are first recorded with
   4. Re-syncs rank roles and posts one grouped message per affected user.
 
 The first run happens right after startup, so it is also the backfill for old
-solves — there is no separate migration step.
+solves — there is no separate migration step.  That run also corrects totals that
+don't match the recorded solves (older versions of /link could double them).
 
 Adjusting and announcing are decoupled through the ``rating_adjustments`` table:
 if the bot dies or Discord is down in between, the next run picks up the
@@ -45,6 +46,7 @@ _GYM_CONTEST_ID = 100_000 # gym contests start here; they never receive ratings
 _MAX_LIST_CHARS = 3_800   # Discord allows 4096 per embed description
 _MAX_NAME_CHARS = 100
 
+INFO_COLOR      = 0x3B82F6   # blue — totals correction summary
 UP_COLOR        = 0x22C55E   # green — net gain
 DOWN_COLOR      = 0xF97316   # orange — net loss
 CF_PROBLEM_BASE = "https://codeforces.com/problemset/problem/{contest_id}/{index}"
@@ -58,6 +60,7 @@ class RerateCog(commands.Cog):
         self.last_rerate_utc: str | None = None
         self.last_rerate_error: str | None = None
         self.unrated_solves_pending: int | None = None
+        self._totals_checked = False
         self.rerate_loop.start()
 
     def cog_unload(self) -> None:
@@ -73,7 +76,7 @@ class RerateCog(commands.Cog):
         self.last_rerate_error = None
         # Separate steps: announcements left over from an earlier run must still
         # go out when the CF API is down.
-        for step in (self._reconcile, self._announce_pending):
+        for step in (self._correct_totals, self._reconcile, self._announce_pending):
             try:
                 await step()
             except Exception as exc:
@@ -90,6 +93,47 @@ class RerateCog(commands.Cog):
     async def _on_rerate_error(self, error: BaseException) -> None:
         self.last_rerate_error = f"{type(error).__name__}: {error}"
         log.error("Unhandled error in rerate_loop: %s", error, exc_info=error)
+
+    # ------------------------------------------------------------------
+    # Startup — correct totals that don't match the recorded solves
+    # ------------------------------------------------------------------
+
+    async def _correct_totals(self) -> None:
+        """
+        Runs once per process (again next interval if something failed).
+
+        Only mismatched users are touched, so after the first successful run
+        there is nothing left to do and nothing is posted.
+        """
+        if self._totals_checked:
+            return
+
+        lines: list[str] = []
+        failed = False
+        for row in await db.get_mismatched_totals():
+            old, new = row["total_points"], row["actual_points"]
+            try:
+                # Role first: if the bot dies in between, the user still counts as
+                # mismatched and the next start finishes the job.
+                if get_tier(old) != get_tier(new):
+                    await sync_roles_by_id(self.bot.guilds, row["discord_id"], new)
+                await db.recalculate_total(row["discord_id"])
+            except Exception as exc:
+                failed = True
+                self.last_rerate_error = f"{type(exc).__name__}: {exc}"
+                log.exception("Failed to correct the total of %s", row["cf_handle"])
+                continue
+            log.info("Corrected total of %s: %d → %d pts", row["cf_handle"], old, new)
+            lines.append(_correction_line(row))
+
+        self._totals_checked = not failed
+        channel = self.bot.get_channel(getattr(self.bot, "coding_channel_id", 0))
+        if lines and channel is not None:
+            try:
+                # Mentions inside an embed don't ping anyone
+                await channel.send(embed=_build_correction_embed(lines))
+            except discord.HTTPException as exc:
+                log.warning("Failed to send totals correction summary: %s", exc)
 
     # ------------------------------------------------------------------
     # Step 1 — detect new ratings and update points
@@ -234,6 +278,33 @@ class RerateCog(commands.Cog):
 # ----------------------------------------------------------------------
 # Message building
 # ----------------------------------------------------------------------
+
+def _correction_line(row: dict) -> str:
+    old, new = row["total_points"], row["actual_points"]
+    line = f"<@{row['discord_id']}> (`{row['cf_handle']}`): {old:,} → **{new:,}** pts"
+    if get_tier(old) != get_tier(new):
+        line += f"  •  {tier_badge(old)} → **{tier_badge(new)}**"
+    return line
+
+
+def _build_correction_embed(lines: list[str]) -> discord.Embed:
+    intro = "These totals didn't match the recorded solves and have been recalculated.\n"
+    shown: list[str] = []
+    size = len(intro)
+    for line in lines:
+        size += len(line) + 1
+        if size > _MAX_LIST_CHARS:
+            break
+        shown.append(line)
+    if len(shown) < len(lines):
+        shown.append(f"…and {len(lines) - len(shown)} more.")
+    return discord.Embed(
+        title="🧮 Point Totals Corrected",
+        description=intro + "\n" + "\n".join(shown),
+        color=INFO_COLOR,
+        timestamp=datetime.now(timezone.utc),
+    ).set_footer(text="Codeforces • Keep Coding!")
+
 
 def _delta(rows: list[dict]) -> int:
     return sum(r["new_points"] - r["old_points"] for r in rows)

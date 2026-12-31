@@ -237,19 +237,77 @@ async def get_user_by_cf_handle(cf_handle: str) -> dict[str, Any] | None:
 async def link_user(discord_id: str, cf_handle: str) -> None:
     """
     Insert or update the user row (upsert).
-    Re-linking to a new handle preserves discord_id; points stay in DB.
+
+    ``total_points`` always belongs to the linked handle: it starts from what is
+    already recorded for ``cf_handle`` (usually nothing), and the /link backfill
+    adds the rest.  Carrying over the previous handle's points would count the
+    same solves twice when both handles are the same person's.
     """
     now = datetime.now(timezone.utc).isoformat()
     await _exec(
         """
         INSERT INTO users (discord_id, cf_handle, total_points, registered_at)
-        VALUES (?, ?, 0, ?)
+        VALUES (
+            ?, ?,
+            (SELECT COALESCE(SUM(points_awarded), 0) FROM solved_problems WHERE cf_handle = ?),
+            ?
+        )
         ON CONFLICT(discord_id) DO UPDATE
             SET cf_handle     = excluded.cf_handle,
+                total_points  = excluded.total_points,
                 registered_at = excluded.registered_at
         """,
-        [discord_id, cf_handle, now],
+        [discord_id, cf_handle, cf_handle, now],
     )
+    # Unsent re-rating notices of a previous handle no longer match the new total
+    await _exec(
+        """
+        DELETE FROM rating_adjustments
+        WHERE discord_id = ? AND notified_at IS NULL AND cf_handle <> ?
+        """,
+        [discord_id, cf_handle],
+    )
+
+
+async def rename_handle(discord_id: str, old_handle: str, new_handle: str) -> bool:
+    """
+    Follow a Codeforces handle change: same account, new name.
+
+    Moves the user row and all their history to ``new_handle`` atomically;
+    points stay as they are.  Returns False (nothing changed) if the new handle
+    is already linked to another Discord user.
+    """
+    if old_handle.lower() == new_handle.lower():
+        return True   # handles are case-insensitive in the DB
+    return await _batch([
+        # Leftovers of a former link under the new name would collide with the move.
+        # Only touched while nobody is linked to that name.
+        (
+            """
+            DELETE FROM solved_problems
+            WHERE cf_handle = ?
+              AND EXISTS (SELECT 1 FROM users WHERE discord_id = ? AND cf_handle = ?)
+              AND NOT EXISTS (SELECT 1 FROM users WHERE cf_handle = ?)
+            """,
+            [new_handle, discord_id, old_handle, new_handle],
+        ),
+        (
+            "UPDATE users SET cf_handle = ? WHERE discord_id = ? AND cf_handle = ?",
+            [new_handle, discord_id, old_handle],
+        ),
+        (
+            """
+            UPDATE solved_problems SET cf_handle = ?
+            WHERE cf_handle = ?
+              AND EXISTS (SELECT 1 FROM users WHERE discord_id = ? AND cf_handle = ?)
+            """,
+            [new_handle, old_handle, discord_id, new_handle],
+        ),
+        (
+            "UPDATE rating_adjustments SET cf_handle = ? WHERE discord_id = ? AND cf_handle = ?",
+            [new_handle, discord_id, old_handle],
+        ),
+    ])
 
 
 async def unlink_user(discord_id: str) -> bool:
@@ -270,6 +328,48 @@ async def unlink_user(discord_id: str) -> bool:
     await _exec("DELETE FROM rating_adjustments WHERE discord_id = ?", [discord_id])
     await _exec("DELETE FROM users WHERE discord_id = ?", [discord_id])
     return True
+
+async def get_mismatched_totals() -> list[dict[str, Any]]:
+    """
+    Return users whose total_points differs from the sum of their recorded solves.
+    Each row: discord_id, cf_handle, total_points, actual_points.
+    """
+    return await _rows(
+        """
+        SELECT * FROM (
+            SELECT u.discord_id, u.cf_handle, u.total_points,
+                   (
+                       SELECT COALESCE(SUM(s.points_awarded), 0)
+                       FROM   solved_problems s
+                       WHERE  s.cf_handle = u.cf_handle
+                   ) AS actual_points
+            FROM users u
+        ) AS t
+        WHERE total_points <> actual_points
+        ORDER BY cf_handle
+        """
+    )
+
+
+async def recalculate_total(discord_id: str) -> None:
+    """
+    Set a user's total_points to the sum of their recorded solves.
+
+    The sum is computed inside the UPDATE, so a solve credited at the same time
+    can't be lost, and repeating the call changes nothing.
+    """
+    await _exec(
+        """
+        UPDATE users
+        SET total_points = (
+            SELECT COALESCE(SUM(s.points_awarded), 0)
+            FROM   solved_problems s
+            WHERE  s.cf_handle = users.cf_handle
+        )
+        WHERE discord_id = ?
+        """,
+        [discord_id],
+    )
 
 # ---------------------------------------------------------------------------
 # Solved-problem helpers
