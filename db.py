@@ -237,18 +237,35 @@ async def get_user_by_cf_handle(cf_handle: str) -> dict[str, Any] | None:
 async def link_user(discord_id: str, cf_handle: str) -> None:
     """
     Insert or update the user row (upsert).
-    Re-linking to a new handle preserves discord_id; points stay in DB.
+
+    ``total_points`` always belongs to the linked handle: it starts from what is
+    already recorded for ``cf_handle`` (usually nothing), and the /link backfill
+    adds the rest.  Carrying over the previous handle's points would count the
+    same solves twice when both handles are the same person's.
     """
     now = datetime.now(timezone.utc).isoformat()
     await _exec(
         """
         INSERT INTO users (discord_id, cf_handle, total_points, registered_at)
-        VALUES (?, ?, 0, ?)
+        VALUES (
+            ?, ?,
+            (SELECT COALESCE(SUM(points_awarded), 0) FROM solved_problems WHERE cf_handle = ?),
+            ?
+        )
         ON CONFLICT(discord_id) DO UPDATE
             SET cf_handle     = excluded.cf_handle,
+                total_points  = excluded.total_points,
                 registered_at = excluded.registered_at
         """,
-        [discord_id, cf_handle, now],
+        [discord_id, cf_handle, cf_handle, now],
+    )
+    # Unsent re-rating notices of a previous handle no longer match the new total
+    await _exec(
+        """
+        DELETE FROM rating_adjustments
+        WHERE discord_id = ? AND notified_at IS NULL AND cf_handle <> ?
+        """,
+        [discord_id, cf_handle],
     )
 
 
